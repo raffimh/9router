@@ -9,6 +9,7 @@
  *   - hasSubstantiveParts thinking-only drop (fork-only)
  *   - view_image inlineData injection (fork-only)
  *   - normalizeGeminiContents terminal guards + Gemini-4 handling (upstream)
+ *   - estimateInputTokens leaves base64 data URLs out of the estimate (P13, fork-only)
  *
  * The import chain reaches `@/lib/...` aliases (via thoughtSignatureStore →
  * src/lib/db). On Windows a directory junction node_modules/@ → ../src resolves
@@ -33,6 +34,9 @@ if (!fs.existsSync(junction)) {
 
 const { openaiToAntigravityRequest, openaiToGeminiRequest } = await import(
   pathToFileURL(path.join(ROOT, "open-sse/translator/request/openai-to-gemini.js"))
+);
+const { estimateInputTokens } = await import(
+  pathToFileURL(path.join(ROOT, "open-sse/utils/usageTracking.js"))
 );
 const { normalizeGeminiContents } = await import(
   pathToFileURL(path.join(ROOT, "open-sse/translator/formats/gemini.js"))
@@ -234,6 +238,29 @@ function expectFullyPaired(envelope, name) {
     temperature: 0.5,
   }, false, null);
   check("gemini-3: temperature kept", g3?.generationConfig?.temperature === 0.5, JSON.stringify(g3?.generationConfig));
+}
+
+// 12. P13 usage estimate: inline base64 data URLs are media, not text
+{
+  const png = "data:image/png;base64," + "iVBORw0KGgoAAAANSUhEUg".repeat(4000); // 80 KB
+  const plain = { model: "m", messages: [{ role: "user", content: "hello world, this is a plain text prompt" }] };
+  const noImage = { ...plain, messages: [{ role: "user", content: [{ type: "text", text: "describe" }, { type: "image_url", image_url: { url: "" } }] }] };
+  const withImage = { ...noImage, messages: [{ role: "user", content: [{ type: "text", text: "describe" }, { type: "image_url", image_url: { url: png } }] }] };
+  const withParam = { ...plain, messages: [{ role: "user", content: [{ type: "input_audio", input_audio: { data: png.replace("image/png", "audio/wav").replace(";base64", ";charset=utf-8;base64") } }] }] };
+  const withLongText = { ...plain, messages: [{ role: "user", content: "x".repeat(png.length) }] };
+
+  check("p13: text-only estimate unchanged (chars/4)", estimateInputTokens(plain) === Math.ceil(JSON.stringify(plain).length / 4), String(estimateInputTokens(plain)));
+  const withImg = estimateInputTokens(withImage);
+  check("p13: 80 KB base64 image adds at most 4 tokens", withImg - estimateInputTokens(noImage) <= 4, `${withImg} vs ${estimateInputTokens(noImage)}`);
+  check("p13: data URL with a charset parameter is excluded too", estimateInputTokens(withParam) <= estimateInputTokens(plain) + 40, String(estimateInputTokens(withParam)));
+  check("p13: plain text of the same length is still counted", estimateInputTokens(withLongText) > png.length / 5, String(estimateInputTokens(withLongText)));
+  check("p13: non-object body -> 0", estimateInputTokens(null) === 0 && estimateInputTokens("x") === 0);
+
+  // the runtime patch must inject the very regex the source uses
+  const canon = String.raw`/data:[a-z0-9.+-]+\/[a-z0-9.+-]+(?:;[a-z0-9=.-]+)*;base64,[A-Za-z0-9+/=]+/gi`;
+  const usageSrc = fs.readFileSync(path.join(ROOT, "open-sse/utils/usageTracking.js"), "utf8");
+  const patcherSrc = fs.readFileSync(path.join(ROOT, "patches/apply-runtime-patches.mjs"), "utf8");
+  check("p13: source and runtime patch use the same data-URL regex", usageSrc.includes(canon) && patcherSrc.includes(canon));
 }
 
 console.log(`\nRESULT: ${fail === 0 ? "ALL PASS" : "FAILURES"} — ${pass} passed, ${fail} failed`);

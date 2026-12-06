@@ -100,6 +100,44 @@ dan patch source-level lain yang butuh build ulang dari fork.
 - Regression 14/14 PASS (tanpa referensi P8), runtime GET /api/v1/models
   200 via instance diagnostik.
 
+## 📌 P13 baru: estimasi token tidak menghitung base64 (2026-12-06)
+
+- MASALAH: dashboard 9Router menampilkan 68K-157K token untuk request
+  bergambar, sedangkan OpenCode 28K. Dua kesalahan analisis saya sebelumnya:
+  (a) mengira angka dashboard itu tagihan river; (b) mengira mergeUsage
+  selalu memilih nilai terbesar. Angka dashboard = ESTIMASI 9Router sendiri.
+- MODEL AKUNTANSI (diverifikasi 6 Des, river + logits, streaming):
+  tercatat = max( ceil(karakter body TANPA base64 / 4) + 2000 , angka provider )
+  - 2000 = BUFFER_TOKENS (addBufferToUsage, usageTracking.js), sengaja
+    ditambahkan upstream "to prevent context errors".
+  - +12/13 token dari ~50 karakter yang ditambahkan 9Router ke body.
+  - stream.js L333-343: saat chunk finish tiba tanpa usage, estimasi
+    di-INJECT ke chunk yang dikirim ke client (jadi client ikut melihatnya).
+  - stream.js L309 hasValuableContent(): di jalur passthrough, frame yang
+    hanya berisi usage dilewati sebelum mergeUsage. Angka provider tetap
+    masuk lewat frame yang membawa finish_reason.
+  - mergeUsage = max per field (disengaja: Anthropic memecah usage antar
+    event, message_start input vs message_delta output).
+- P13: estimateInputTokens() membuang data URL base64 dari hitungan karakter.
+  Estimasi jadi batas bawah; kalau provider melaporkan lebih besar, angka
+  provider yang dipakai. Sengaja TIDAK memakai "tunjangan token per gambar":
+  dengan max-merge, tunjangan yang kebesaran akan menimpa angka provider.
+- Hasil, satu request sama (river, gambar 455 KB):
+  sebelum 157.361 | sesudah 2.094 | provider 701
+  request realistis (80 KB teks + gambar):
+  sebelum 178.901 | sesudah 23.727 | provider 20.680 (sisa +14,7%)
+- Sisa selisih TIDAK diubah: buffer 2000 memang disengaja upstream, dan
+  max-merge disengaja untuk Anthropic. Kalau angka provider harus dipakai
+  persis, itu patch terpisah (P14) dan harus diuji lintas provider.
+- Gate: regression-check 20/20 (6 check baru P13, termasuk asersi bahwa
+  regex di source == regex yang di-inject patcher). Runtime diverifikasi di
+  instance 20129 yang memuat chunk 5330 hasil patch, bukan hanya node --check.
+- Chunk: P13 -> server/chunks/5330.js (satu-satunya salinan estimator).
+  findMarker ").length;return Math.ceil(" muncul 2x di chunk itu; apply()
+  mencocokkan bentuk lengkap let X=JSON.stringify(Y).length;return Math.ceil(X/4)
+  sehingga fungsi kedua ((d.match(O)||[]).length;...) tidak tersentuh
+  (diverifikasi setelah apply).
+
 ## 📌 Update v0.5.128 (2026-12-06)
 
 - Satu seksi changelog baru sejak v0.5.123 (v0.5.128, 2026-12-05). Merge

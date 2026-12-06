@@ -53,6 +53,11 @@ function save(chunk) {
 // ---------------------------------------------------------------------------
 // Patch definitions
 // ---------------------------------------------------------------------------
+// P13: regex literal injected into the build's estimator. Must stay identical
+// to BASE64_DATA_URL_RE in open-sse/utils/usageTracking.js (regression-check
+// asserts it). String.raw keeps the single backslash of the regex literal.
+const P13_DATA_URL_RE = String.raw`/data:[a-z0-9.+-]+\/[a-z0-9.+-]+(?:;[a-z0-9=.-]+)*;base64,[A-Za-z0-9+/=]+/gi`;
+
 const patches = [
   {
     id: "P1 stream: reasoning-only guard + antigravity envelope unwrap",
@@ -235,6 +240,30 @@ const patches = [
     },
     patterns: [],
     markers: [],
+  },
+  {
+    id: "P13 usage: exclude base64 data URLs from the input-token estimate",
+    checklist: "2n (new 2026-12-06)",
+    allChunks: true,
+    // vanilla: let b=JSON.stringify(a).length;return Math.ceil(b/4)
+    // (open-sse/utils/usageTracking.js estimateInputTokens, chunk 5330 in v0.5.128)
+    findMarker: ").length;return Math.ceil(",
+    isApplied: (c) => c.content.includes(';base64,[A-Za-z0-9+/=]+/gi,"")'),
+    // Why: the estimate counted every character of inline base64 images as
+    // text (455 KB PNG -> ~155K tokens vs 777 reported upstream) and, since
+    // mergeUsage() keeps the larger value per field, that number overwrote the
+    // provider's real usage in the usage log (dashboard showed 68K-157K where
+    // OpenCode saw 28K). Source parity: estimateInputTokens in usageTracking.js.
+    // Var names are captured from the build so a minifier rename cannot break it;
+    // any other shape change fails loudly.
+    apply: (chunk) => {
+      const re = /let ([\w$]+)=JSON\.stringify\(([\w$]+)\)\.length;return Math\.ceil\(\1\/4\)/;
+      if (!re.test(chunk.content)) return { error: "estimator shape not recognised" };
+      chunk.content = chunk.content.replace(re, (_s, len, arg) =>
+        `let ${len}=JSON.stringify(${arg}).replace(${P13_DATA_URL_RE},"").length;return Math.ceil(${len}/4)`);
+      return { changed: true, note: "base64 data URLs no longer counted as text" };
+    },
+    markers: [';base64,[A-Za-z0-9+/=]+/gi,"")'],
   },
 ];
 

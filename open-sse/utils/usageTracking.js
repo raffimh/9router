@@ -355,16 +355,27 @@ export function mergeUsage(prev, next) {
   return merged;
 }
 
+// Inline binary payloads (data:<mime>[;param];base64,<data>). A provider's
+// vision/audio encoder tokenizes these as media (hundreds to a few thousand
+// tokens per image), never as text.
+const BASE64_DATA_URL_RE = /data:[a-z0-9.+-]+\/[a-z0-9.+-]+(?:;[a-z0-9=.-]+)*;base64,[A-Za-z0-9+/=]+/gi;
+
 /**
  * Estimate input tokens from request body
  * Calculate total body size for more accurate estimation
+ *
+ * Inline base64 data URLs are left out of the character count. Counting them
+ * made one 455 KB screenshot "cost" ~155K tokens where the provider reported
+ * 777, and because mergeUsage() keeps the larger value per field that
+ * inflated estimate replaced the provider's real number in the usage log.
+ * The estimate therefore acts as a floor: a provider that reports usage wins.
  */
 export function estimateInputTokens(body) {
   if (!body || typeof body !== "object") return 0;
 
   try {
     // Calculate total body size (includes messages, tools, system, thinking config, etc.)
-    const bodyStr = JSON.stringify(body);
+    const bodyStr = JSON.stringify(body).replace(BASE64_DATA_URL_RE, "");
     const totalChars = bodyStr.length;
 
     // Estimate: ~4 chars per token (rough average across all tokenizers)
