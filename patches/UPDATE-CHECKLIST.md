@@ -100,6 +100,49 @@ dan patch source-level lain yang butuh build ulang dari fork.
 - Regression 14/14 PASS (tanpa referensi P8), runtime GET /api/v1/models
   200 via instance diagnostik.
 
+## 📌 Update v0.5.128 (2026-12-06)
+
+- Satu seksi changelog baru sejak v0.5.123 (v0.5.128, 2026-12-05). Merge
+  commit b07add6c dengan 1 KONFLIK; regression 14/14 PASS.
+- KONFLIK di open-sse/translator/formats/gemini.js
+  (cleanJSONSchemaForAntigravity) - resolved AMBIL UPSTREAM.
+  Upstream menulis ulang fungsinya jadi satu pass rekursif
+  finalizeGeminiSchema() dan MENGHAPUS helper lama (convertConstToEnum,
+  convertEnumValuesToStrings, ensureObjectType, ensureArrayItems,
+  removeUnsupportedKeywords, enforceTypeConstraints).
+  Perubahan source-level fork di fungsi itu (sanitizeSchemaNodes: rekursi
+  ke items array, lowercase type, infer object/array/string saat type
+  hilang, default items {type:"string"}) SUDAH PENSIUN / SUPERSEDED: semua
+  perilakunya tercakup di finalizeGeminiSchema (baris 325-327, 306/308,
+  308-312, 326). Alasan upstream: parameter bernama required/items/properties
+  dulu tercecer oleh walk rekursif lama - versi fork masih punya bug itu.
+  JANGAN pulihkan blok lama dari git history: ia memanggil helper yang sudah
+  tidak ada -> ReferenceError saat tool call Gemini (node --check lolos!).
+  Bukti aman: 6 hunk fork vs base semuanya di baris base 487-524, di dalam
+  fungsi (base 439-536); file hasil resolusi identik byte dgn upstream.
+- Patch runtime: semua APPLIED. P3/P4 tetap 9777.js; P1/P2 8895; P7 + katalog
+  client 1321-059341a0*; P12b 168/2598/6257; caps client 5497-5916748c*.
+- P9 pada build fresh = ALREADY x4, artinya TIDAK ADA yang dihapus. Label itu
+  sendiri bukan bukti caps efektif, jadi diperiksa langsung: baris
+  *deepseek-v4.* identik di 24/412/8402 + client
+  (vision:!0, contextWindow:1e6, maxOutput:128e3); upstream tidak mengubah
+  baris deepseek di capabilities.js pada rentang ini; runtime
+  /v1/models river/deepseek-ai/DeepSeek-V4.1-Flash-1017 -> vision true,
+  context 1.000.000, maxOutput 128.000. Sesuai keputusan 28 Nov.
+- Verifikasi runtime (instance 20129): /api/v1/models 200;
+  chat inferhub/cb/deepseek-v4.1-flash -> openai-compatible-chat-2d8b000a
+  ACC:main -> 200; image gen inferhub-image/alitp/qwen-image-3.0-pro -> 200;
+  0 ReferenceError/TypeError di log. Statis: 11 file OK, 0 lubang, 0 stale
+  alias, entry inferhub-image lengkap (id+alias+hunyuan+qwen 4x), 0 sisa P8.
+- Catatan: /v1/models TIDAK menerbitkan model provider image
+  (inferhub-image, recraft, runwayml semuanya 0) - perilaku umum, bukan
+  regresi. Panggil image model dengan id eksplisit.
+- Terkait area patch di changelog v0.5.128: Gemini schema refactor (lihat
+  konflik); Stream "non-SSE guard" utk Ollama NDJSON (area P1/P2 - anchor
+  patch masih cocok); Kiro "resolve provider aliases in the capacity adapter"
+  (capacityAdapter.js auto-merge bersih); Models "publish context and output
+  limits for custom catalog gateways" (sebelah P9, rows utuh).
+
 ## 📌 Update v0.5.123 (2026-11-24)
 
 - Merge bersih TANPA konflik (commit 8e56c411); regression 14/14 PASS.
