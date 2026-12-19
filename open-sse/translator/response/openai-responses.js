@@ -73,12 +73,6 @@ export function openaiToOpenAIResponsesResponse(chunk, state) {
   const idx = choice.index || 0;
   const delta = choice.delta || {};
 
-  // Capture usage from intermediate OpenAI chunks (stream.js also merges provider
-  // usage into state.usage before translation; keep the latest non-null value)
-  if (chunk.usage && typeof chunk.usage === "object") {
-    state.usage = chunk.usage;
-  }
-
   // Emit initial events
   if (!state.started) {
     state.started = true;

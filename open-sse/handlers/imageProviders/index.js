@@ -28,7 +28,7 @@ const ADAPTERS = {
   xai: createOpenAIAdapter("xai"),
   sensenova: createOpenAIAdapter("sensenova"),
   "sensenova-intl": createOpenAIAdapter("sensenova-intl"),
-  inferhub-image: createOpenAIAdapter("inferhub-image"),
+  "inferhub-image": createOpenAIAdapter("inferhub-image"),
   gemini,
   codex,
   sdwebui,

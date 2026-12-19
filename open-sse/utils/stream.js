@@ -149,14 +149,19 @@ export function createSSEStream(options = {}) {
   // Finalize usage accounting exactly once — from flush() on normal upstream end,
   // or from cancel() when the downstream client aborts mid-stream (e.g. Codex
   // closing the SSE connection right after response.completed; logged upstream as
-  // DISCONNECT: ResponseAborted). Without the cancel path, usage stats, the
-  // request-log row, and pending-request tracking are silently lost on every
-  // client disconnect, because writer.abort()/reader.cancel() skip flush().
+  // DISCONNECT: ResponseAborted). Without the cancel path, usage stats and the
+  // request-log row are silently lost on every client disconnect, because
+  // writer.abort()/reader.cancel() skip flush().
+  //
+  // Pending-request tracking is NOT touched here: upstream v0.6.x moved it to a
+  // per-request handle that the stream controller releases (handleDisconnect ->
+  // onFinish -> pending.finish()), and dropped the trackPendingRequest import
+  // from this module. The legacy `trackPendingRequest(..., false)` stop call this
+  // used to make would now be a ReferenceError — and in the new per-handle model
+  // it would release whichever request happens to be first in the group.
   const finalizeUsageTracking = () => {
     if (streamFinalized) return;
     streamFinalized = true;
-
-    trackPendingRequest(model, provider, connectionId, false);
 
     try {
       const isPassthrough = mode === STREAM_MODE.PASSTHROUGH;
@@ -188,6 +193,8 @@ export function createSSEStream(options = {}) {
     } catch (error) {
       console.log("Error in finalizeUsageTracking:", error);
     }
+  };
+
   // Emit the deferred response.completed now — at [DONE], or when the watchdog
   // below gives up on a usage trailer that never arrives.
   const flushPendingCompletion = (controller) => {
@@ -688,8 +695,9 @@ export function createSSEStream(options = {}) {
     },
 
     // Client aborted mid-stream (readable cancelled). The controller is unusable
-    // here, so no further output can be enqueued — but usage accounting and
-    // pending-request tracking must still be finalized.
+    // here, so no further output can be enqueued — but usage accounting must
+    // still be finalized. (Pending-request tracking is released by the stream
+    // controller's handleDisconnect -> onFinish, upstream v0.6.x.)
     cancel(reason) {
       dbg("SSE", `cancel | provider=${provider} | model=${model} | reason=${reason?.message || reason}`);
       finalizeUsageTracking();
