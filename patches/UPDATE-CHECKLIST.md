@@ -138,6 +138,85 @@ dan patch source-level lain yang butuh build ulang dari fork.
   sehingga fungsi kedua ((d.match(O)||[]).length;...) tidak tersentuh
   (diverifikasi setelah apply).
 
+## 📌 Update v0.6.3 (2026-12-19) — pindah ke Node v26, 3 pola minified berubah, 2 bug sintaks source ketahuan
+
+- LINGKUNGAN: update npm masuk ke Node v26.15.0 (nvm4w). Salinan lama di
+  nvm/v24.13.1 masih 9router 0.5.128 dan build-nya masih ter-patch dari 6 Des
+  (sekarang STALE, dibiarkan). Script dulu men-hardcode BASE ke v24.13.1: setelah
+  pindah node ia akan "memverifikasi" build lama dan mencetak RESULT: OK tanpa
+  menyentuh build yang benar-benar dipakai. Diperbaiki: BASE = node_modules global
+  milik node yang menjalankan script (path.dirname(process.execPath)), override
+  NINEROUTER_BUILD, cetak path+versi, dan MENOLAK (exit 2) bila versi build !=
+  versi fork (package.json) — override NINEROUTER_ALLOW_VERSION_MISMATCH=1.
+  Diuji: diarahkan ke build v24 -> ditolak; path kosong -> ditolak.
+- Merge upstream v0.6.3 (44e0aa4f) commit 2481bc37: 1 konflik di
+  src/app/(dashboard)/dashboard/profile/page.js (tombol tema). Upstream me-restyle
+  wadah (rounded-full lg-inset), fork menambah opsi "dracula". Resolusi: gabung
+  keduanya (wadah upstream + opsi dracula; ikon palette sudah auto-merge).
+- SUMBER RUSAK DITEMUKAN (tak terlihat karena build = npm upstream + patch runtime):
+  * open-sse/utils/stream.js TIDAK BISA DI-PARSE sejak merge v0.5.95 (834acf4b,
+    2 Okt 2026): finalizeUsageTracking kurang penutup `};` -> sisa modul masuk ke
+    dalam fungsi. Semua commit upstream OK; tiap merge fork sejak itu FAIL parse.
+  * open-sse/handlers/imageProviders/index.js: kunci objek `inferhub-image` tanpa
+    kutip (SyntaxError) sejak P12a source parity.
+  => Source fork di GitHub selama ini tidak bisa di-build. Keduanya diperbaiki
+    (commit 7a5f59de). Gate sintaks ditambahkan ke regression-check.mjs bagian 0:
+    25 file runtime yang berbeda dari upstream/master di-parse acorn + acorn-jsx
+    (JSX ikut tercakup; kalau acorn tidak ada -> FAIL, bukan skip diam-diam).
+    Daftar file = daftar tetap + `git diff --name-only upstream/master`.
+- KONFLIK SEMANTIK v0.6.x: upstream mengganti trackPendingRequest(start/stop)
+  dengan handle per-request (pending.finish) + streamController
+  (handleDisconnect -> onFinish) dan MENGHAPUS import trackPendingRequest dari
+  stream.js. Baris trackPendingRequest(..., false) di finalizeUsageTracking (P2)
+  akan jadi ReferenceError di setiap cancel — dihapus (source). P2 tetap perlu:
+  upstream tidak punya hook cancel() untuk mencatat usage. Source stream.js kini
+  valid dan perilakunya diuji (regression bagian 13, port dari test vitest yang
+  tak bisa jalan di repo ini).
+- PENSIUN (sudah dikerjakan upstream / sudah dibalik):
+  * translator/response/openai-responses.js: 6 baris `state.usage = chunk.usage`
+    (P5 source parity). Upstream memakai state.responsesUsage sejak v0.5.86 dan
+    mendokumentasikan state.usage milik stream layer ("overwriting ... drops
+    cached/reasoning tokens"). Terbukti: event yang dipancarkan identik dengan/
+    tanpa baris itu (usage di finish chunk maupun trailing), satu-satunya efek
+    hanya menimpa state.usage. File kini identik dengan upstream.
+  * providers/capabilities.js: baris P9 lama `*deepseek-ai/deepseek-v4.1-flash*`
+    (vision:false, 128k/64k). Sudah dibalik 28 Nov (runtime P9 menghapusnya dari
+    build) dan premisnya terbantah 6 Des (angka ~500k itu estimasi P13). Source
+    kini sama dengan build: river = vision:true, ctx 1M, maxOutput 128k
+    (diverifikasi via getCapabilitiesForModel + runtime /v1/models). Runtime P9
+    tetap ada sebagai migrasi legacy (build fresh: ALREADY, no-op).
+  * TIDAK dipensiun: placeholder decoy Antigravity di executors/antigravity.js —
+    decoy ditambahkan SETELAH cleanJSONSchemaForAntigravity (L609-631 client tools,
+    L901 decoy), jadi pembersih upstream tak menyentuhnya.
+- POLA MINIFIED BERUBAH di v0.6.3 (P1, P2, P7 FAIL saat apply pertama, lalu
+  dipetakan ulang; P3/P4/P12/P13 lolos):
+  * P1/P2 chunk 8895.js. P1: parsed chunk q->r, intermediate z->A, sourceFormat
+    r->s, state G->I, content I->K, thinking J->L, reqLogger t->u, terminalSeen
+    Q->R, doneSent R->T, emitted M->O. P2: finalizeStream V->X, provider t, model x.
+  * P7 chunk static/chunks/5972-774c648e49f37ad7.js: applyTheme s(e)->i(t), root
+    a->e, pref i->r; toggleTheme next i->r, get a()->e(), set e->t; pembantu baru
+    bernama _te.
+  * P1c (injeksi panjang) diturunkan via rename AST acorn dari string lama (bukan
+    diketik tangan), sisi `from` diverifikasi muncul tepat 1x di teks build.
+- Chunk map v0.6.3: P1/P2 server/chunks/8895.js; P3/P4 server/chunks/9777.js;
+  P7 + katalog client static/chunks/5972-774c648e49f37ad7.js dan
+  7648-a6c8e8dc637500a4.js; P12b server 3445/8045/9289.js; P9 caps 24/3445/4334.js
+  + client 2734-c7241450378eca98.js; P13 estimator server/chunks/5330.js; P12a
+  route.js; P6 4 css (5d0aa84c*, 7a4eb207*, cd89719c*, e07f2bf4*). Hard refresh
+  browser wajib.
+- Verifikasi: statis ALL OK (node --check 8 js + 4 css ada, acorn parse 8895.js,
+  marker P1/P2/P7/P12/P13, 0 old P9 row, 0 lubang katalog, 0 stale alias).
+  Regression 33/33 (14->20->33: +gate sintaks, +12 check P1/P2) + uji negatif:
+  3 kerusakan dimasukkan lagi -> ketiganya FAIL bernama, file dipulihkan identik.
+  Runtime (diag 20129 via junction node aktif, dimatikan lagi): /api/v1/models 200;
+  chat inferhub/cb/deepseek-v4.1-flash 200 + baris usage; image
+  inferhub-image/alitp/qwen-image-3.0-pro 200 (506 KB); P13: PNG noise 317 KB ->
+  provider in=247, tercatat in=2097 (estimasi lama ~108.219), model membaca gambar
+  ("random noise"); P2: abort klien di tengah stream -> baris usage tetap
+  tercatat (in=2072 out=48); 0 ReferenceError/TypeError di log. DB v0.6.3
+  menambah beberapa kolom (apiKeys.note/limit*/expiresAt) saat pertama dibuka.
+  Tema: token baru --color-accent = var(--color-brand-500) -> ikut dracula.
+
 ## 📌 Update v0.5.128 (2026-12-06)
 
 - Satu seksi changelog baru sejak v0.5.123 (v0.5.128, 2026-12-05). Merge

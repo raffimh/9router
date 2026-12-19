@@ -4,6 +4,10 @@
  * npm-installed build (.next-cli-build) after every upstream update.
  *
  * Usage:  node patches/apply-runtime-patches.mjs [--verify-only]
+ *         NINEROUTER_BUILD=<path to app/.next-cli-build>   to patch another install
+ *
+ * Targets the 9router installed globally for the node that runs the script and
+ * refuses when its version differs from the fork's package.json (see below).
  *
  * Design rules (lessons from v0.5.59 TDZ + v0.5.65 accessor incidents):
  *  1. IDEMPOTENT â€” every patch checks isApplied() first and skips if present.
@@ -20,8 +24,29 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 
-const LOCALAPPDATA = process.env.LOCALAPPDATA || "C:/Users/raffi/AppData/Local";
-const BASE = path.join(LOCALAPPDATA, "nvm/v24.13.1/node_modules/9router/app/.next-cli-build");
+// Which build to patch: the 9router installed globally for the node that runs
+// this script (nvm4w / npm prefix put node_modules next to node.exe), so the
+// target follows a node version switch. Override: NINEROUTER_BUILD=<.../app/.next-cli-build>.
+//
+// Lesson 2026-12-19 (v0.6.3): BASE used to be pinned to nvm/v24.13.1. After the
+// switch to Node v26 that path still held the old 0.5.128 build, so the script
+// would have re-verified that one and printed RESULT: OK without ever touching
+// the build actually in use. Hence: resolve, print, and refuse on version drift.
+const PKG_DIR = process.env.NINEROUTER_BUILD
+  ? path.resolve(process.env.NINEROUTER_BUILD, "..", "..")
+  : path.join(path.dirname(process.execPath), "node_modules", "9router");
+const BASE = path.join(PKG_DIR, "app/.next-cli-build");
+if (!fs.existsSync(BASE)) {
+  console.error(`apply-runtime-patches: build not found:\n  ${BASE}\n  (node: ${process.execPath})\n  Is 9router installed globally for THIS node? "npm ls -g 9router"\n  Or set NINEROUTER_BUILD to the app/.next-cli-build directory to patch.`);
+  process.exit(2);
+}
+const BUILD_VERSION = JSON.parse(fs.readFileSync(path.join(PKG_DIR, "package.json"), "utf8")).version;
+const FORK_VERSION = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+if (BUILD_VERSION !== FORK_VERSION && !process.env.NINEROUTER_ALLOW_VERSION_MISMATCH) {
+  console.error(`apply-runtime-patches: version mismatch - build is 9router ${BUILD_VERSION}, this fork is at ${FORK_VERSION}.\n  The patch patterns are validated against the fork's release, so merge the matching\n  upstream release first (or switch to the node that has the updated 9router).\n  Set NINEROUTER_ALLOW_VERSION_MISMATCH=1 to patch anyway.`);
+  process.exit(2);
+}
+
 const CHUNKS = path.join(BASE, "server/chunks");
 const CSS_DIR = path.join(BASE, "static/css");
 const ST_CHUNKS = path.join(BASE, "static/chunks");
@@ -64,35 +89,36 @@ const patches = [
     checklist: "2g",
     find: () => readChunk(CHUNKS, "Error in flush"),
     isApplied: (c) =>
-      c.content.includes("(q.response?.candidates||q.candidates)?.[0]?.content?.parts)for(let a of (q.response?.candidates||q.candidates)[0].content.parts)") &&
+      c.content.includes("(r.response?.candidates||r.candidates)?.[0]?.content?.parts)for(let a of (r.response?.candidates||r.candidates)[0].content.parts)") &&
       c.content.includes("reasoning-only turn"),
-    // pristine v0.5.69 upstream shape â†’ patched shape (condition AND body together;
-    // patching only the condition caused `Cannot read properties of undefined (reading '0')`).
-    // v0.5.69 var map: state=Bâ†’C, content=Dâ†’E, thinking=Eâ†’F, terminalSeen=Kâ†’L,
-    //                  doneSent=Mâ†’N, emitted=Hâ†’I, finalize=Oâ†’P
+    // condition AND body are patched together: patching only the condition once caused
+    // `Cannot read properties of undefined (reading '0')`.
+    // v0.6.3 var map (chunk 8895.js, function r(a={})): targetFormat=c, sourceFormat=s,
+    //   parsed chunk=r, state=I, totalContentLength=J, content=K, thinking=L,
+    //   terminalSeen=R, doneSent(streamDoneSent)=T, responsesDoneSent=S, emitted=O,
+    //   finalizeStream=X, logger=(0,m.s), responses-fail=(0,l.u9), reqLogger=u,
+    //   controller=f, encoder=n. (v0.5.111: q, z, G, I, J, Q, R, M, V, t.)
     patterns: [
       {
-        // v0.5.111: parsed chunk = q (was p in <= 0.5.104)
-        from: 'q.candidates?.[0]?.content?.parts)for(let a of q.candidates[0].content.parts)',
-        to: '(q.response?.candidates||q.candidates)?.[0]?.content?.parts)for(let a of (q.response?.candidates||q.candidates)[0].content.parts)',
+        // v0.6.3: parsed chunk = r (q in v0.5.111, p in <= 0.5.104)
+        from: 'r.candidates?.[0]?.content?.parts)for(let a of r.candidates[0].content.parts)',
+        to: '(r.response?.candidates||r.candidates)?.[0]?.content?.parts)for(let a of (r.response?.candidates||r.candidates)[0].content.parts)',
         count: 1,
       },
       {
-        from: 'let z=(0,d.Y8)(c,r,q,G);if(z?._openaiIntermediate)',
-        to: 'let z=(0,d.Y8)(c,r,q,G),_gf=c===e.h.GEMINI||c===e.h.GEMINI_CLI||c===e.h.VERTEX||c===e.h.ANTIGRAVITY;if(z?._openaiIntermediate)',
+        from: 'let A=(0,d.Y8)(c,s,r,I);if(A?._openaiIntermediate)',
+        to: 'let A=(0,d.Y8)(c,s,r,I),_gf=c===e.h.GEMINI||c===e.h.GEMINI_CLI||c===e.h.VERTEX||c===e.h.ANTIGRAVITY;if(A?._openaiIntermediate)',
         count: 1,
       },
       {
-        // v0.5.111 var map: targetFormat=c, sourceFormat=r, content=I, thinking=J,
-        // state=G, doneSent=R, terminalSeen=Q, emitted=M, logger=(0,m.s),
-        // responses-fail=(0,l.u9), reqLogger=t, controller=f, encoder=n.
-        // TDZ: loop body shadows `b` and `c` â€” guard uses r/_gf only.
-        from: 'if(z?.length>0)for(let a of z){if(null==a||!(0,j.c2)(a,r))continue;',
-        to: 'if(z?.length>0)for(let a of z){if(null==a||!(0,j.c2)(a,r))continue;if((r===e.h.OPENAI_RESPONSES||r===e.h.OPENAI)&&_gf&&!R&&(r===e.h.OPENAI_RESPONSES?(a?.event==="response.completed"||a?.type==="response.completed"||a?.data?.type==="response.completed"):!!a?.choices?.[0]?.finish_reason)&&0===I.length&&!(G?.geminiToolCallCount>0)&&J.length>0){(0,m.s)("SSE",`reasoning-only turn | format=${r} | thinking=${J.length} chars | replacing completion with retryable error`);if(r===e.h.OPENAI_RESPONSES){let a=(0,l.u9)();t?.appendConvertedChunk?.(a),f.enqueue(n.encode(a))}else{let a=\'data: {"error":{"message":"Reasoning-only turn completed without content; stream aborted for client retry","type":"stream_disconnected","code":"stream_disconnected"}}\\n\\n\';t?.appendConvertedChunk?.(a),f.enqueue(n.encode(a))}let b="data: [DONE]\\n\\n";t?.appendConvertedChunk?.(b),f.enqueue(n.encode(b)),Q=!0,R=!0,M++;continue}',
+        // TDZ: the loop body declares `let b` and `let c` further down, so the guard uses
+        // s/_gf and block-local _e/_d only (never b or c).
+        from: 'if(A?.length>0)for(let a of A){if(null==a||!(0,j.c2)(a,s))continue;',
+        to: 'if(A?.length>0)for(let a of A){if(null==a||!(0,j.c2)(a,s))continue;if((s===e.h.OPENAI_RESPONSES||s===e.h.OPENAI)&&_gf&&!T&&(s===e.h.OPENAI_RESPONSES?(a?.event==="response.completed"||a?.type==="response.completed"||a?.data?.type==="response.completed"):!!a?.choices?.[0]?.finish_reason)&&0===K.length&&!(I?.geminiToolCallCount>0)&&L.length>0){(0,m.s)("SSE",`reasoning-only turn | format=${s} | thinking=${L.length} chars | replacing completion with retryable error`);if(s===e.h.OPENAI_RESPONSES){let a=(0,l.u9)();u?.appendConvertedChunk?.(a),f.enqueue(n.encode(a))}else{let a=\'data: {"error":{"message":"Reasoning-only turn completed without content; stream aborted for client retry","type":"stream_disconnected","code":"stream_disconnected"}}\\n\\n\';u?.appendConvertedChunk?.(a),f.enqueue(n.encode(a))}let b="data: [DONE]\\n\\n";u?.appendConvertedChunk?.(b),f.enqueue(n.encode(b)),R=!0,T=!0,O++;continue}',
         count: 1,
       },
     ],
-    markers: ["reasoning-only turn", '(q.response?.candidates||q.candidates)[0]'],
+    markers: ["reasoning-only turn", '(r.response?.candidates||r.candidates)[0]'],
   },
   {
     id: "P2 stream: cancel() usage finalization hook",
@@ -101,10 +127,12 @@ const patches = [
     isApplied: (c) => c.content.includes('cancel(a){(0,m.s)("SSE"'),
     patterns: [
       {
-        // v0.5.95 var map (function n): provider=p, model=t, finalizeStream=Q,
-        // logger=(0,j.s) â€” j is a module import, not shadowed by n's params.
-        from: 'console.log("Error in flush:",a),V()}}})}',
-        to: 'console.log("Error in flush:",a),V()}},cancel(a){(0,m.s)("SSE",`cancel | provider=${s} | model=${w} | reason=${a?.message||a}`),V()}})}',
+        // v0.6.3 var map (chunk 8895.js): provider=t, model=x, finalizeStream=X,
+        // logger=(0,m.s). (v0.5.95: finalizeStream=V, logger=(0,j.s).)
+        // X() = upstream finalizeStream, which since v0.6.x also calls onTerminal()
+        // so a cancelled stream releases its pending-request handle as well.
+        from: 'console.log("Error in flush:",a),X()}}})}',
+        to: 'console.log("Error in flush:",a),X()}},cancel(a){(0,m.s)("SSE",`cancel | provider=${t} | model=${x} | reason=${a?.message||a}`),X()}})}',
         count: 1,
       },
     ],
@@ -163,25 +191,27 @@ const patches = [
     id: "P7 dracula theme: theme store chunk (apply + 3-state toggle)",
     checklist: "2j (store chunk)",
     find: () => readChunk(ST_CHUNKS, "toggleTheme"),
-    isApplied: (c) => c.content.includes('"dracula"===t') && c.content.includes('"dracula"===a().theme?"light"'),
+    isApplied: (c) => c.content.includes('"dracula"===_te') && c.content.includes('"dracula"===e().theme?"light"'),
     patterns: [
       {
-        from: 'function s(e){let a=document.documentElement,i=window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";"dark"===("system"===e?i:e)?a.classList.add("dark"):a.classList.remove("dark")}',
-        to: 'function s(e){let a=document.documentElement,i=window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";let t="system"===e?i:e;if("dracula"===t){a.classList.add("dark","dracula"),a.setAttribute("data-theme","dracula")}else{a.classList.remove("dracula"),a.removeAttribute("data-theme"),"dark"===t?a.classList.add("dark"):a.classList.remove("dark")}}',
+        // v0.6.3 (chunk 5972-774c648e49f37ad7.js): applyTheme = i(t), root = e, system pref = r.
+        // (v0.5.x: s(e), root = a, pref = i.)
+        from: 'function i(t){let e=document.documentElement,r=window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";"dark"===("system"===t?r:t)?e.classList.add("dark"):e.classList.remove("dark")}',
+        to: 'function i(t){let e=document.documentElement,r=window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";let _te="system"===t?r:t;if("dracula"===_te){e.classList.add("dark","dracula"),e.setAttribute("data-theme","dracula")}else{e.classList.remove("dracula"),e.removeAttribute("data-theme"),"dark"===_te?e.classList.add("dark"):e.classList.remove("dark")}}',
         count: 1,
       },
       {
-        from: 'toggleTheme:()=>{let i="dark"===a().theme?"light":"dark";e({theme:i}),s(i)}',
-        to: 'toggleTheme:()=>{let i="dark"===a().theme?"dracula":"dracula"===a().theme?"light":"dark";e({theme:i}),s(i)}',
+        from: 'toggleTheme:()=>{let r="dark"===e().theme?"light":"dark";t({theme:r}),i(r)}',
+        to: 'toggleTheme:()=>{let r="dark"===e().theme?"dracula":"dracula"===e().theme?"light":"dark";t({theme:r}),i(r)}',
         count: 1,
       },
     ],
-    markers: ['"dracula"===t'],
+    markers: ['"dracula"===_te'],
   },
   {
     id: "P12a inferhub media provider: adapter + defaultBody (route.js)",
     checklist: "2l (new)",
-    loadPath: process.env.LOCALAPPDATA + "/nvm/v24.13.1/node_modules/9router/app/.next-cli-build/server/app/api/v1/images/generations/route.js",
+    loadPath: path.join(BASE, "server/app/api/v1/images/generations/route.js"),
     isApplied: (c) => c.content.includes('"inferhub-image":(0,e.A)("inferhub-image")') && c.content.includes("if(b.defaultBody)Object.assign(k,b.defaultBody);"),
     patterns: [
       {
@@ -232,6 +262,10 @@ const patches = [
     // v0.5.123: a 1.36 MB PNG (1.82 M base64 chars) costs 2,695 prompt tokens,
     // i.e. normal image tokenisation, so the base64-as-text premise did not
     // hold. The row is removed and the native entries apply again.
+    //
+    // Since 2026-12-19 the fork's SOURCE no longer carries that row either, so a
+    // fresh npm build never contains it: this entry only cleans a build that was
+    // patched by the pre-2026-11-28 script ("no river vision row left").
     apply: (chunk) => {
       const re = /\{pattern:"\*deepseek-ai\/deepseek-v4\.1-flash\*",caps:\{[^}]*\}\},?/;
       if (!re.test(chunk.content)) return { changed: false, note: "no river vision row left" };
@@ -439,6 +473,7 @@ for (const file of touched) {
 }
 
 console.log("=== apply-runtime-patches ===");
+console.log(`build: ${fs.realpathSync(BASE)}  (9router ${BUILD_VERSION}, fork ${FORK_VERSION}, node ${process.version})`);
 for (const r of results) console.log(`[${r.status.padEnd(7)}] ${r.id}${r.note ? " â€” " + r.note : ""}`);
 const failed = results.some((r) => r.status === "FAIL");
 console.log(failed || !syntaxOk ? "\nRESULT: FAIL â€” do not use the build before fixing the FAILED patches." : "\nRESULT: OK â€” restart 9router, then hard-refresh browser (Ctrl+Shift+R) if CSS/theme chunks were patched.");
